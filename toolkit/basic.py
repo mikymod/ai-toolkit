@@ -4,6 +4,26 @@ import os
 import torch
 
 
+def is_rocm():
+    """Detect if we're running on AMD ROCm (HIP)."""
+    try:
+        if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+            return True
+    except Exception:
+        pass
+    # Fallback: check for ROCM_PATH environment variable
+    if os.environ.get("ROCM_PATH") or os.path.exists("/opt/rocm"):
+        return True
+    return False
+
+
+def is_cuda_nvidia():
+    """Detect if we're running on NVIDIA CUDA (not ROCm HIP)."""
+    if not torch.cuda.is_available():
+        return False
+    return not is_rocm()
+
+
 def value_map(inputs, min_in, max_in, min_out, max_out):
     return (inputs - min_in) * (max_out - min_out) / (max_in - min_in) + min_out
 

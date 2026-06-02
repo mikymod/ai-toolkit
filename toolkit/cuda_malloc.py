@@ -3,6 +3,21 @@ import os
 import importlib.util
 
 
+def _is_amd_rocm():
+    """Detect if we're running on AMD ROCm by checking for ROCm environment."""
+    # Check for ROCM_PATH or default ROCm install location
+    if os.environ.get("ROCM_PATH") or os.path.exists("/opt/rocm"):
+        return True
+    # Also check via torch version string if torch is already imported
+    try:
+        import torch
+        if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+            return True
+    except ImportError:
+        pass
+    return False
+
+
 # Can't use pytorch to get the GPU names because the cuda malloc has to be set before the first import.
 def get_gpu_names():
     if os.name == 'nt':
@@ -65,8 +80,10 @@ def cuda_malloc_supported():
 
 
 cuda_malloc = False
+_is_rocm = _is_amd_rocm()
 
-if not cuda_malloc:
+# cudaMallocAsync is NVIDIA-specific; skip on AMD ROCm
+if not cuda_malloc and not _is_rocm:
     try:
         version = ""
         torch_spec = importlib.util.find_spec("torch")
@@ -91,3 +108,5 @@ if cuda_malloc:
 
     os.environ['PYTORCH_CUDA_ALLOC_CONF'] = env_var
     print("CUDA Malloc Async Enabled")
+elif _is_rocm:
+    print("AMD ROCm detected, skipping CUDA Malloc Async")

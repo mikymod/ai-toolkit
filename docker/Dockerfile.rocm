@@ -1,0 +1,89 @@
+# AMD ROCm Dockerfile for AI Toolkit
+# Build with: docker build -f docker/Dockerfile.rocm -t aitoolkit-rocm .
+#
+# The host system must have ROCm installed with matching major version.
+# GPU access is provided via: --device /dev/kfd --device /dev/dri
+#
+# Supported base images are tagged as:
+#   rocm/pytorch:rocm7.2.x_ubuntu24.04_py3.12_pytorch_release_2.10.0
+# Match the ROCm major.minor to your host's ROCm version.
+
+ARG ROCM_VERSION=7.2.4
+ARG UBUNTU_VERSION=24.04
+ARG PYTHON_VERSION=3.12
+FROM rocm/pytorch:rocm${ROCM_VERSION}_ubuntu${UBUNTU_VERSION}_py${PYTHON_VERSION}_pytorch_release_2.10.0
+
+LABEL authors="ai-toolkit"
+
+# Set noninteractive to avoid timezone prompts
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install system dependencies
+RUN apt-get update && apt-get install --no-install-recommends -y \
+    git \
+    curl \
+    build-essential \
+    cmake \
+    wget \
+    ffmpeg \
+    tmux \
+    htop \
+    python3-opencv \
+    openssh-client \
+    openssh-server \
+    openssl \
+    rsync \
+    unzip \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install nodejs
+WORKDIR /tmp
+RUN curl -sL https://deb.nodesource.com/setup_23.x -o nodesource_setup.sh && \
+    bash nodesource_setup.sh && \
+    apt-get update && \
+    apt-get install -y nodejs && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Upgrade PyTorch to latest compatible ROCm build
+# The base image includes PyTorch 2.10.0; upgrade to latest rocm7.2 wheel
+RUN pip install --no-cache-dir --break-system-packages \
+    torch torchvision torchaudio \
+    --index-url https://download.pytorch.org/whl/rocm7.2
+
+# Clone the repository
+ARG CACHEBUST=1234
+ARG GIT_COMMIT=main
+RUN echo "Cache bust: ${CACHEBUST}" && \
+    git clone https://github.com/ostris/ai-toolkit.git && \
+    cd ai-toolkit && \
+    git checkout ${GIT_COMMIT}
+
+WORKDIR /app/ai-toolkit
+
+# Copy requirements files for ROCm
+COPY requirements_rocm.txt /app/ai-toolkit/requirements_rocm.txt
+COPY requirements_base.txt /app/ai-toolkit/requirements_base.txt
+
+# Install Python dependencies
+RUN pip install --no-cache-dir --break-system-packages -r requirements_rocm.txt && \
+    pip install setuptools==69.5.1 --no-cache-dir --break-system-packages
+
+# Build UI
+WORKDIR /app/ai-toolkit/ui
+RUN npm install && \
+    npm run build && \
+    npm run update_db
+
+# Expose port
+EXPOSE 8675
+
+WORKDIR /
+
+COPY docker/start.sh /start.sh
+RUN chmod +x /start.sh
+
+CMD ["/start.sh"]

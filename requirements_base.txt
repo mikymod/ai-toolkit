@@ -23,7 +23,7 @@ timm==1.0.22
 prodigyopt
 controlnet_aux==0.0.10
 python-dotenv
-bitsandbytes
+bitsandbytes  # Standard PyPI package (>=0.43.0) includes both CUDA and ROCm backends
 hf_transfer
 lpips
 pytorch_fid

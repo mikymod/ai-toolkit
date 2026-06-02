@@ -1,0 +1,15 @@
+# ROCm-specific requirements for AMD GPU support
+# Use this file instead of requirements.txt when running on AMD GPUs with ROCm.
+#
+# Install PyTorch with ROCm support FIRST:
+#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm7.0
+#
+# Then install these requirements:
+#   pip install -r requirements_rocm.txt
+
+-r requirements_base.txt
+
+# bitsandbytes: the standard PyPI package (>=0.43.0) includes ROCm support
+# with bundled libbitsandbytes_rocm*.so libraries. No separate fork needed.
+
+scipy>=1.12.0

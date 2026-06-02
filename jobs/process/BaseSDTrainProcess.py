@@ -250,12 +250,16 @@ class BaseSDTrainProcess(BaseTrainProcess):
         validate_configs(self.train_config, self.model_config, self.save_config, self.dataset_configs)
         
         do_profiler = self.get_conf('torch_profiler', False)
-        self.torch_profiler = None if not do_profiler else torch.profiler.profile(
-            activities=[
-                torch.profiler.ProfilerActivity.CPU,
-                torch.profiler.ProfilerActivity.CUDA,
-            ],
-        )
+        if do_profiler:
+            activities = [torch.profiler.ProfilerActivity.CPU]
+            # CUDA profiler activity is NVIDIA-specific; ROCm does not support it
+            try:
+                activities.append(torch.profiler.ProfilerActivity.CUDA)
+            except AttributeError:
+                pass
+            self.torch_profiler = torch.profiler.profile(activities=activities)
+        else:
+            self.torch_profiler = None
         
         self.current_boundary_index = 0
         self.steps_this_boundary = 0
@@ -1659,23 +1663,23 @@ class BaseSDTrainProcess(BaseTrainProcess):
             torch.backends.cuda.enable_flash_sdp(True)
             torch.backends.cuda.enable_mem_efficient_sdp(True)
         
-        # # check if we have sage and is flux
-        # if self.sd.is_flux:
-        #     # try_to_activate_sage_attn()
-        #     try:
-        #         from sageattention import sageattn
-        #         from toolkit.models.flux_sage_attn import FluxSageAttnProcessor2_0
-        #         model: FluxTransformer2DModel = self.sd.unet
-        #         # enable sage attention on each block
-        #         for block in model.transformer_blocks:
-        #             processor = FluxSageAttnProcessor2_0()
-        #             block.attn.set_processor(processor)
-        #         for block in model.single_transformer_blocks:
-        #             processor = FluxSageAttnProcessor2_0()
-        #             block.attn.set_processor(processor)
-                    
-        #     except ImportError:
-        #         print_acc("sage attention is not installed. Using SDP instead")
+        # check if we have sage and is flux
+        if self.sd.is_flux:
+            try:
+                from sageattention import sageattn  # noqa: F401
+                from toolkit.models.flux_sage_attn import FluxSageAttnProcessor2_0
+                model: FluxTransformer2DModel = self.sd.unet
+                # enable sage attention on each block
+                for block in model.transformer_blocks:
+                    processor = FluxSageAttnProcessor2_0()
+                    block.attn.set_processor(processor)
+                for block in model.single_transformer_blocks:
+                    processor = FluxSageAttnProcessor2_0()
+                    block.attn.set_processor(processor)
+                print_acc("sage attention enabled for Flux transformer")
+            except ImportError:
+                # sageattention is NVIDIA-only, fall back to SDP
+                print_acc("sage attention is not installed (NVIDIA-only). Using SDP instead.")
 
         if self.train_config.gradient_checkpointing:
             # if has method enable_gradient_checkpointing

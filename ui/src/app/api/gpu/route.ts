@@ -139,28 +139,36 @@ export async function GET() {
     // Check if nvidia-smi is available
     const hasNvidiaSmi = await checkNvidiaSmi(isWindows);
 
-    if (!hasNvidiaSmi) {
+    if (hasNvidiaSmi) {
+      const gpuStats = await getNvidiaGpuStats(isWindows);
       return NextResponse.json({
-        hasNvidiaSmi: false,
-        isMac: false,
-        gpus: [],
-        error: 'nvidia-smi not found or not accessible',
+        hasNvidiaSmi: true,
+        gpus: gpuStats,
       });
     }
 
-    // Get GPU stats
-    const gpuStats = await getGpuStats(isWindows);
+    // Check if rocm-smi is available (AMD ROCm)
+    const hasRocmSmi = await checkRocmSmi();
+    if (hasRocmSmi) {
+      const gpuStats = await getRocmGpuStats();
+      return NextResponse.json({
+        hasNvidiaSmi: false,
+        hasRocmSmi: true,
+        gpus: gpuStats,
+      });
+    }
 
+    // No GPU tools available
     return NextResponse.json({
-      hasNvidiaSmi: true,
-      gpus: gpuStats,
+      hasNvidiaSmi: false,
+      gpus: [],
+      error: 'No GPU monitoring tools found (nvidia-smi or rocm-smi)',
     });
   } catch (error) {
-    console.error('Error fetching NVIDIA GPU stats:', error);
+    console.error('Error fetching GPU stats:', error);
     return NextResponse.json(
       {
         hasNvidiaSmi: false,
-        isMac: false,
         gpus: [],
         error: `Failed to fetch GPU stats: ${error instanceof Error ? error.message : String(error)}`,
       },
@@ -172,31 +180,43 @@ export async function GET() {
 async function checkNvidiaSmi(isWindows: boolean): Promise<boolean> {
   try {
     if (isWindows) {
-      // Check if nvidia-smi is available on Windows
-      // It's typically located in C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe
-      // but we'll just try to run it directly as it may be in PATH
       await execAsync('nvidia-smi -L');
     } else {
-      // Linux/macOS check
       await execAsync('which nvidia-smi');
     }
     return true;
-  } catch (error) {
+  } catch {
     return false;
   }
 }
 
-async function getGpuStats(isWindows: boolean) {
-  // Command is the same for both platforms, but the path might be different
+async function checkRocmSmi(): Promise<boolean> {
+  try {
+    // Check common ROCm paths
+    const result = await execAsync('which rocm-smi || test -x /opt/rocm/bin/rocm-smi && echo /opt/rocm/bin/rocm-smi');
+    return result.stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function getRocmSmiPath(): Promise<string> {
+  try {
+    const result = await execAsync('which rocm-smi');
+    return result.stdout.trim() || '/opt/rocm/bin/rocm-smi';
+  } catch {
+    return '/opt/rocm/bin/rocm-smi';
+  }
+}
+
+async function getNvidiaGpuStats(isWindows: boolean) {
   const command =
     'nvidia-smi --query-gpu=index,name,driver_version,temperature.gpu,utilization.gpu,utilization.memory,memory.total,memory.free,memory.used,power.draw,power.limit,clocks.current.graphics,clocks.current.memory,fan.speed --format=csv,noheader,nounits';
 
-  // Execute command
   const { stdout } = await execAsync(command, {
     env: { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' },
   });
 
-  // Parse CSV output
   const gpus = stdout
     .trim()
     .split('\n')
@@ -241,7 +261,7 @@ async function getGpuStats(isWindows: boolean) {
           memory: parseInt(clockMemory),
         },
         fan: {
-          speed: parseInt(fanSpeed) || 0, // Some GPUs might not report fan speed, default to 0
+          speed: parseInt(fanSpeed) || 0,
         },
       };
     });
@@ -249,3 +269,94 @@ async function getGpuStats(isWindows: boolean) {
   return gpus;
 }
 
+async function getRocmGpuStats() {
+  const rocmSmi = await getRocmSmiPath();
+
+  // Use rocm-smi to get comprehensive GPU stats
+  const command = `${rocmSmi} --showproductname --showuse --showmeminfo all --showtemp --showpower --csv`;
+
+  const { stdout } = await execAsync(command);
+
+  // Parse CSV output from rocm-smi
+  const lines = stdout.trim().split('\n');
+  if (lines.length < 2) {
+    return [];
+  }
+
+  // Parse header to find column indices
+  const headers = lines[0].split(',').map(h => h.trim());
+
+  const gpus = lines.slice(1).map(line => {
+    const values = line.split(',').map(v => v.trim());
+
+    const getVal = (name: string): string => {
+      const idx = headers.findIndex(h => h.toLowerCase().includes(name.toLowerCase()));
+      return idx >= 0 ? values[idx] : '';
+    };
+
+    // Parse device index from "card0", "card1", etc.
+    const deviceStr = getVal('device');
+    const index = parseInt(deviceStr.replace('card', '')) || 0;
+
+    // Build GPU name from Card Series + Card Model (filter out hex-only model IDs)
+    const cardSeries = getVal('Card Series');
+    const cardModel = getVal('Card Model');
+    const isHexId = /^0x[0-9a-fA-F]+$/.test(cardModel);
+    const name = [cardSeries, isHexId ? '' : cardModel].filter(Boolean).join(' ') || 'AMD GPU';
+
+    const gfxVersion = getVal('GFX Version');
+
+    // Temperature
+    const temperature = parseFloat(getVal('Temperature')) || 0;
+
+    // GPU utilization
+    const gpuUtil = parseFloat(getVal('GPU use')) || 0;
+
+    // Memory: use GTT (system-visible memory, relevant for APUs and dGPUs)
+    // Fall back to VRAM if GTT not available
+    const memTotal =
+      parseFloat(getVal('GTT Total Memory')) ||
+      parseFloat(getVal('VRAM Total Memory')) ||
+      0;
+    const memUsed =
+      parseFloat(getVal('GTT Total Used Memory')) ||
+      parseFloat(getVal('VRAM Total Used Memory')) ||
+      0;
+    const memTotalMB = Math.round(memTotal / (1024 * 1024));
+    const memUsedMB = Math.round(memUsed / (1024 * 1024));
+    const memFreeMB = memTotalMB - memUsedMB;
+    const memUtil = memTotalMB > 0 ? Math.round((memUsedMB / memTotalMB) * 100) : 0;
+
+    // Power
+    const powerDraw = parseFloat(getVal('Power')) || 0;
+
+    return {
+      index,
+      name,
+      driverVersion: gfxVersion || 'ROCm',
+      temperature: Math.round(temperature),
+      utilization: {
+        gpu: Math.round(gpuUtil),
+        memory: memUtil,
+      },
+      memory: {
+        total: memTotalMB,
+        free: memFreeMB,
+        used: memUsedMB,
+      },
+      power: {
+        draw: Math.round(powerDraw * 10) / 10,
+        limit: 0, // rocm-smi doesn't report power limit easily
+      },
+      clocks: {
+        graphics: 0, // Would need separate --showclocks call
+        memory: 0,
+      },
+      fan: {
+        speed: 0, // Often not available on integrated GPUs
+      },
+    };
+  });
+
+  return gpus;
+}

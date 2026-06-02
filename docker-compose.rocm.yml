@@ -1,0 +1,40 @@
+version: "3.8"
+
+# AMD ROCm Docker Compose for AI Toolkit
+# Usage: docker compose -f docker-compose.rocm.yml up -d
+#
+# Prerequisites:
+#   - AMD GPU with ROCm installed on the host
+#   - ROCm Docker runtime (https://rocm.docs.amd.com/en/latest/deploy/docker.html)
+#   - Build the ROCm image first: docker build -f docker/Dockerfile.rocm -t aitoolkit-rocm .
+
+services:
+  ai-toolkit-rocm:
+    image: aitoolkit-rocm:latest
+    restart: unless-stopped
+    ports:
+      - "8675:8675"
+    volumes:
+      - ~/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - ./aitk_db.db:/app/ai-toolkit/aitk_db.db
+      - ./datasets:/app/ai-toolkit/datasets
+      - ./output:/app/ai-toolkit/output
+      - ./config:/app/ai-toolkit/config
+    environment:
+      - AI_TOOLKIT_AUTH=${AI_TOOLKIT_AUTH:-password}
+      - NODE_ENV=production
+      - TZ=UTC
+      # Enable experimental flash/mem-efficient attention on AMD GPUs
+      - TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1
+      # Uncomment below if your GPU architecture is newer than PyTorch/ROCm supports
+      # - HSA_OVERRIDE_GFX_VERSION=11.5.0
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+      - render
+    security_opt:
+      - seccomp:unconfined
+    cap_add:
+      - SYS_PTRACE

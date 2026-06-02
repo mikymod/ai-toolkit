@@ -693,6 +693,10 @@ def get_dataloader_from_datasets(
     else:
         dataloader_kwargs['num_workers'] = dataset_config_list[0].num_workers
         dataloader_kwargs['prefetch_factor'] = dataset_config_list[0].prefetch_factor
+    
+    # PyTorch requires prefetch_factor=None when num_workers=0
+    if dataloader_kwargs.get('num_workers', 0) == 0:
+        dataloader_kwargs['prefetch_factor'] = None
 
     if has_buckets:
         # make sure they all have buckets

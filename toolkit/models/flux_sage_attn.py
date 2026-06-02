@@ -3,6 +3,14 @@ from diffusers.models.attention_processor import Attention
 import torch
 import torch.nn.functional as F
 
+# sageattention is NVIDIA-only; try to import but fall back gracefully
+_sageattn_available = False
+try:
+    from sageattention import sageattn  # noqa: F401
+    _sageattn_available = True
+except ImportError:
+    pass
+
 
 class FluxSageAttnProcessor2_0:
     """Attention processor used typically in processing the SD3-like self-attention projections."""
@@ -19,6 +27,11 @@ class FluxSageAttnProcessor2_0:
         attention_mask: Optional[torch.FloatTensor] = None,
         image_rotary_emb: Optional[torch.Tensor] = None,
     ) -> torch.FloatTensor:
+        if not _sageattn_available:
+            raise ImportError(
+                "sageattention is not installed. It is NVIDIA-only. "
+                "Use standard SDP attention instead (set attention_backend to 'sdpa' in config)."
+            )
         from sageattention import sageattn
         
         batch_size, _, _ = hidden_states.shape if encoder_hidden_states is None else encoder_hidden_states.shape
